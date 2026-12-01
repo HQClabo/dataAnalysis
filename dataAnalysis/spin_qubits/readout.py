@@ -6,6 +6,7 @@ import lmfit
 import qcodes as qc
 
 from dataAnalysis.dataset import DataSet
+from dataAnalysis.fitting_routines import combine_default_and_user_guesses, plot_inital_guess
 
 color_g = 'blue'
 color_e = 'red'
@@ -19,7 +20,7 @@ class TimeTrace(ABC, DataSet):
 
     @abstractmethod
     def integrate(self, num_time_bins, start_time_bin=0):
-        """Method to process the integrate the time trace by the desired integration time. Every subclass must implement this."""
+        """Method to process data of the time trace, integrating it by the desired integration time. Every subclass must implement this."""
 
 class ReadoutCharacterization(ABC):     # Abstract Base Class
     """Format-agnostic analysis. The idea is that subclasses need to provide methods to integrate the signal and to compute signal_g and signal_e, and this class defines the format-agnostic calculation of the histogram, visibility and fidelity."""
@@ -34,19 +35,20 @@ class ReadoutCharacterization(ABC):     # Abstract Base Class
         """Method to process the integrate the time trace by the desired integration time. Every subclass must implement this."""
 
     @abstractmethod
-    def compute_signal(self):
+    def compute_signal(self, plot=False):
         """Method to process the raw signal to save internally signal_g and signal_e that should be used for the histogram computation. Every subclass must implement this."""
 
     def compute_histogram(self, num_bins='auto'):
         # Combine ground and excited data to find the hist edges
         self.signal_combined = np.concatenate([self.signal_g, self.signal_e])
         self.bin_edges = np.histogram_bin_edges(self.signal_combined, bins=num_bins)
+        self.bin_centers = self.bin_edges[:-1] + (self.bin_edges[1] - self.bin_edges[0])/2
         # Compute histogram counts
         self.counts_g, _ = np.histogram(self.signal_g, bins=self.bin_edges)
         self.counts_e, _ = np.histogram(self.signal_e, bins=self.bin_edges)
         self.counts_tot = self.counts_g + self.counts_e
 
-    def analyze_histogram(self, method='CDF'):
+    def analyze_histogram(self, method='CDF', **kwargs):
         """Analyze the histogram to determine the following properties:
         - visibility_vs_threshold
         - fidelity_vs_threshold
@@ -57,32 +59,72 @@ class ReadoutCharacterization(ABC):     # Abstract Base Class
         Depending on the method used, other properties (such as fit reports) may be stored.
 
         Args:
-            method: Analysis method, currently supports: "CDF"
+            method: Analysis method, currently supports: `"CDF"`
 
         TODO: Add other analysis methods when it will be necessary
         """
         self.analysis_method = method
         if method == 'CDF':
-            return self._analyze_histogram_CDF()        
-
-    def _analyze_histogram_CDF(self):
+            return self.analyze_histogram_CDF(**kwargs)  
+        elif method == 'fit_separate_gaussians':
+            return self.fit_histogram_separate_gaussians(**kwargs)
+            
+    def analyze_histogram_CDF(self):
+        """
+        Analyze the histogram assuming perfect state preparation and using on the measured histogram counts, 
+        without fitting the histogram.
+        """
         if not hasattr(self, "counts_g"):
             raise AttributeError("The object doesn't have histogram data. Please run the method `compute_histogram` first.")
-        total_g = self.counts_g.sum()
-        total_e = self.counts_e.sum()
-        
-        self.cumulative_prob_g = np.cumsum(self.counts_g) / total_g
-        self.cumulative_prob_e = 1-np.cumsum(self.counts_e) / total_e
-        
+        # Compute CDFs
+        self.cumulative_prob_g = np.cumsum(self.counts_g) / self.counts_g.sum()
+        self.cumulative_prob_e = 1 - np.cumsum(self.counts_e) / self.counts_e.sum()
+        # Compute visibility
         self.visibility_vs_threshold = self.cumulative_prob_g + self.cumulative_prob_e - 1
         if self.ground_signal_is_higher: 
             self.visibility_vs_threshold *= -1
         self.fidelity_vs_threshold = (self.visibility_vs_threshold + 1)/2 
-        
+        # Find best visibility
         self.idx_threshold_max_visibility = np.argmax(self.visibility_vs_threshold)
         self.best_threshold = self.bin_edges[self.idx_threshold_max_visibility]
         self.max_visibility = self.visibility_vs_threshold[self.idx_threshold_max_visibility]
         self.max_fidelity = self.fidelity_vs_threshold[self.idx_threshold_max_visibility]
+        # Compute
+        self.compute_snr_from_data()
+
+    def compute_snr_from_data(self):
+        self.A = np.abs(self.signal_e.mean() - self.signal_g.mean())
+        self.sigma_g = self.signal_g.std()
+        self.sigma_e = self.signal_e.std()
+        self.sigma = np.sqrt((self.sigma_g**2 + self.sigma_e**2) / 2) 
+        self.snr_linear = self.A / self.sigma
+        self.snr_quadratic = self.A**2 / self.sigma**2 
+
+    def fit_histogram_separate_gaussians(self, *, guess_dict_g={}, guess_dict_e={}, plot=False):
+        """
+        Analyze the histogram by fitting the ground and the excited counts independently with a simple gaussian model.
+        The method stores the fit_res_g and fit_res_e. Additionally, the method computes the SNR from the fit results.
+        """
+        # Fit
+        self.fit_res_g = fit_gaussian(self.bin_centers, self.counts_g, guess_dict_g)
+        self.fit_res_e = fit_gaussian(self.bin_centers, self.counts_e, guess_dict_e)
+        # SNR
+        self.A = self.fit_res_e.best_values['x0'] - self.fit_res_g.best_values['x0']
+        self.sigma_g = self.fit_res_g.best_values['sigma']
+        self.sigma_e = self.fit_res_e.best_values['sigma']
+        self.sigma = np.sqrt((self.sigma_g**2 + self.sigma_e**2) / 2) 
+        self.snr_linear = self.A / self.sigma
+        self.snr_quadratic = self.A**2 / self.sigma**2 
+        # Plot
+        if plot:
+            fig, ax = plt.subplots()
+            ax.stairs(self.counts_g, self.bin_edges, fill=True, color=color_g, alpha=0.4, label="Data ground")
+            ax.stairs(self.counts_e, self.bin_edges, fill=True, color=color_e, alpha=0.4, label="Data excited")
+            ax.plot(self.bin_centers, self.fit_res_g.best_fit, c=color_g, ls='dashed', label="Fit ground")
+            ax.plot(self.bin_centers, self.fit_res_e.best_fit, c=color_e, ls='dashed', label="Fit excited")
+
+            ax.format(xlabel="Signal (V)", ylabel="Counts")
+            ax.legend(loc='top', frameon=False, ncols=2)
 
     def analyze_fixed_integration_time(
             self, 
@@ -99,14 +141,14 @@ class ReadoutCharacterization(ABC):     # Abstract Base Class
         - analyzes the histogram to obtain visibility, fidelity and thresholding
 
         Args:
-            num_time_bins: number of time bins to be used to integrate the data
-            start_time_bin: start time bin for the integration
-            num_bins_hist: number of bins to be used for the histogram data binning
-            analysis_method: method to analyze the histogram, currently supports: "CDF"
+            num_time_bins: Number of time bins to be used to integrate the data
+            start_time_bin: Start time bin for the integration
+            num_bins_hist: Number of bins to be used for the histogram data binning
+            analysis_method: Method to analyze the histogram, currently supports: "CDF"
             do_plots: Boolean to do the plots: I&Q, histogram, visibility
         """
         self.integrate(num_time_bins, start_time_bin)
-        self.compute_signal()
+        self.compute_signal(plot=do_plots)
         self.compute_histogram(num_bins_hist)
         self.analyze_histogram(analysis_method)
         if do_plots:
@@ -114,7 +156,7 @@ class ReadoutCharacterization(ABC):     # Abstract Base Class
 
     def analyze_sweep_integration(
             self,
-            num_time_bins_range:list, start_time_bin=0,
+            num_time_bins_range=None, start_time_bin=0,
             num_bins_hist='auto', 
             analysis_method='CDF',
             do_plots=True,
@@ -124,17 +166,18 @@ class ReadoutCharacterization(ABC):     # Abstract Base Class
         """Full pipeline to analyze the data, sweeping the integration time in order to find
         the best integration time giving the highest fidelity. 
         This function:
-        - looop over the integration time range provided, and for each value:
+        - loops over the integration time range provided, and for each value:
             - integrates the time traces in the specified window
             - processes the integrated signal to obtain signal_g and signal_e
             - bins the data into a histogram
             - analyzes the histogram to obtain visibility, fidelity and thresholding
+        - then finds the best integration time yielding the maximum fidelity
         
         Args:
-            num_time_bins_range: formatted as [min_num_bins, max_num_bins], determined the span of integration time to be tested. The first element (min_num_bins) should be >= 1.
-            start_time_bin: start time bin for the integration
-            num_bins_hist: number of bins to be used for the histogram data binning
-            analysis_method: method to analyze the histogram, currently supports: "CDF"
+            num_time_bins_range: Formatted as `[min_num_bins, max_num_bins]`, determines the span of integration time to be tested. The first element (min_num_bins) should be >= 1. If `None`, then integration times from 1 to the maximum possible are tested.
+            start_time_bin: Ftart time bin for the integration
+            num_bins_hist: Number of bins to be used for the histogram data binning
+            analysis_method: Method to analyze the histogram, currently supports: "CDF"
             do_plots: Boolean to do the plots: fidelity&visibility vs integration time
             do_subplots: Boolean to do the plots of the analysis for each integration time: I&Q, histogram, visibility
             do_plots_best: Boolean to plot the I&Q, histogram and visibility for the best integration time
@@ -142,7 +185,12 @@ class ReadoutCharacterization(ABC):     # Abstract Base Class
         if len(num_time_bins_range) != 2:
             raise ValueError("'num_time_bins_range' should be in the format [min_num_bins, max_num_bins]")
         # Arrays for the integration time
-        min_num_time_bins, max_num_time_bins = num_time_bins_range[0], num_time_bins_range[1]
+        if num_time_bins_range == None:
+            min_num_time_bins = 1
+            max_num_time_bins = len(self.dataset_g.time) - start_time_bin
+        else:
+            min_num_time_bins = num_time_bins_range[0]
+            max_num_time_bins = num_time_bins_range[1]
         self.num_time_bins_array = np.arange(min_num_time_bins, max_num_time_bins + 1)
         self.int_time_array = self.num_time_bins_array * self.dataset_g.bin_time
         # Prepare empty arrays for results
@@ -168,14 +216,14 @@ class ReadoutCharacterization(ABC):     # Abstract Base Class
         if do_plots:
             self.plot_fidelity_vs_int_time()
         if do_plots_best:
-            self.analyze_fixed_integration_time(
+            fig, axs = self.analyze_fixed_integration_time(
                 self.best_int_time_num_bins, start_time_bin,
                 num_bins_hist, 
                 analysis_method,
-                do_plots=False,
+                do_plots=True,
                 )
-            fig, axs = self.plot_histogram()
             axs[0].set_title(f"Best $t_\\mathrm{{int}} = {self.best_int_time:.0f}$ ns")
+
 
     def plot_histogram(self, plot_analysis=True):
         xvals = self.bin_edges * 1e3
@@ -283,7 +331,7 @@ class RFReadoutMeasurement(ReadoutCharacterization):
                  run_id_g=None, run_id_e=None, 
                  param_mag='param_0', param_phase='param_1',
                  compute_IQ=True,
-                 ground_signal_is_higher=False):
+                 ground_signal_is_higher=True):
         self.dataset_g = RFTimeTrace(exp=exp, run_id=run_id_g, 
                                     param_mag=param_mag, param_phase=param_phase, compute_IQ=compute_IQ)
         self.dataset_e = RFTimeTrace(exp=exp, run_id=run_id_e, 
@@ -308,6 +356,8 @@ class RFReadoutMeasurement(ReadoutCharacterization):
         e_center_vec = np.array([I_e_center, Q_e_center])
         # Unit vector along the discrimination axis
         u = (e_center_vec - g_center_vec) / np.linalg.norm(e_center_vec - g_center_vec)
+        if self.ground_signal_is_higher:
+            u = -1 * u
         # Middle point in between the two centroids
         m = (g_center_vec + e_center_vec) / 2
         # Project data onto discrimination axis
@@ -321,10 +371,12 @@ class RFReadoutMeasurement(ReadoutCharacterization):
         self.I_e_center = I_e_center
         self.Q_e_center = Q_e_center
 
-    def compute_signal(self):
-        return self.project_onto_discrimination_axis()
+    def compute_signal(self, plot=False):
+        self.project_onto_discrimination_axis()
+        if plot:
+            self.plot_IQ(num_shots=1000)
 
-    def plot_IQ(self, num_shots=None, plot_analysis=False):
+    def plot_IQ(self, num_shots=None):
         if not hasattr(self.dataset_g, "I_int"):
             raise AttributeError("Before plotting I and Q, you need to obtain a signal by integrating the raw time trace. Run the method `integrate` first.")
         # Check that the number of shots requested is <= than the number of shots recorded
@@ -341,12 +393,24 @@ class RFReadoutMeasurement(ReadoutCharacterization):
         s = 5   # datapoints marker size
         fig.suptitle(f"Run ID #{self.dataset_g.run_id}, {self.dataset_e.run_id}")
         ax.scatter(I_g, Q_g, color=color_g, marker='o', s=s, alpha=0.1, label='Ground')
-        ax.scatter(I_e, Q_e, color=color_e, marker='o', s=s, alpha=0.1, label='Ground')
+        ax.scatter(I_e, Q_e, color=color_e, marker='o', s=s, alpha=0.1, label='Excited')
         ax.format(xlabel="I (V)", ylabel="Q (V)")
+        ax.legend(loc='best', frameon=False, ncols=1)
 
-        if plot_analysis:
-            if not hasattr(self, "I_g_center"):
-                raise AttributeError("In order to plot the analysis of the IQ data, run the method 'project_onto_discrimination_axis' (or the shothand version 'compute_signal' first.")
+        # Make sure that I and Q axis have the same span
+        pad = 0.05
+        I = np.concatenate([I_g, I_e])
+        Q = np.concatenate([Q_g, Q_e])
+        ci = (np.max(I) + np.min(I)) / 2
+        cq = (np.max(Q) + np.min(Q)) / 2
+        half = max(np.max(I) - np.min(I),
+                    np.max(Q) - np.min(Q)) / 2 * (1 + pad)
+        ax.format(xlim=(ci - half, ci + half),
+                    ylim=(cq - half, cq + half),
+                    aspect=1)
+
+        # Plot analysis if possible
+        if hasattr(self, "I_g_center"):
             # Centers
             ax.scatter(self.I_g_center, self.Q_g_center, color=color_g, marker='o', s=s*3)
             ax.scatter(self.I_e_center, self.Q_e_center, color=color_e, marker='o', s=s*3)
@@ -357,5 +421,44 @@ class RFReadoutMeasurement(ReadoutCharacterization):
         return fig, ax
 
 class SingleParamReadoutMeasurement(ReadoutCharacterization):
-    raise NotImplementedError
+    pass
+
+def gaussian(x, x0, sigma, A):
+        return A * np.exp(-(x - x0)**2 / (2*sigma**2))
+
+def default_guess_gaussian(x, y):
+    A = max(y)
+    x0 = np.sum(y * x) / np.sum(y)
+    sigma = np.sqrt(np.sum(y * (x - x0) ** 2) / np.sum(y))
+    guess_dict = {
+        'x0': x0,
+        'sigma': sigma,
+        'A': A,
+    }
+    return guess_dict
+
+def fit_gaussian(x, y, guess_dict = {}, plot=False, plot_guess=False):
+    model = lmfit.Model(gaussian)
+    # Parameters
+    params = lmfit.Parameters()
+    default_guess = default_guess_gaussian(x, y)
+    guess = combine_default_and_user_guesses(default_guess, guess_dict)
+    for param_name in ["x0", "sigma", "A"]:
+        params.add(param_name, value=guess[param_name])
+    # Plot initial values
+    if plot_guess:
+        print(params.values())
+        plot_inital_guess(x, y, model, params)
+    # Fit
+    fit_result = model.fit(y, params, x=x)
+    # Plot
+    if plot:
+        fig, ax = plt.subplots()
+        ax.plot(x, y, '.', color='k')
+        ax.plot(x, fit_result.best_fit, c='red')
+    # return
+    return fit_result
+
+
+
 

@@ -58,7 +58,7 @@ class ChargeSensorAnalysis(DataSet):
         Returns:
             The gate voltage corresponding to the point with maximum derivative.
         """
-        self.ydata = self.get_dependent_parameter_by_name(ydata_param_name)['values']
+        self.ydata = self.dependent_parameters[ydata_param_name]['values']
         self.V0 = self.xdata[np.argmax(self.ydata)]
 
         # print(f"Peak found at V0 = {self.V0:.5f} V for {ydata_param_name}.")
@@ -67,7 +67,7 @@ class ChargeSensorAnalysis(DataSet):
         plt.figure()
         plt.plot(self.xdata, self.ydata, '.', color='k')
         plt.xlabel("Gate voltage (V)")
-        plt.ylabel(f"{ydata_param_name} ({self.get_dependent_parameter_by_name(ydata_param_name)['paramspec'].unit})")
+        plt.ylabel(f"{ydata_param_name} ({self.dependent_parameters[ydata_param_name]['paramspec'].unit})")
         plt.title(f"Run #{self.run_id}")
         plt.axvline(x = self.V0, ls="-", color = 'red')
 
@@ -86,7 +86,7 @@ class ChargeSensorAnalysis(DataSet):
         Returns:
             The gate voltage corresponding to the point with maximum derivative.
         """
-        self.ydata = self.get_dependent_parameter_by_name(ydata_param_name)['values']
+        self.ydata = self.dependent_parameters[ydata_param_name]['values']
         self.ydata_param_name = ydata_param_name
 
         self.model, self.fit_result = fit_charge_sensor_peak(self.xdata, self.ydata)
@@ -105,7 +105,7 @@ class ChargeSensorAnalysis(DataSet):
         plt.figure()
         plt.plot(self.xdata, self.ydata, '.', color='k')
         plt.xlabel("Gate voltage (V)")
-        plt.ylabel(f"{self.ydata_param_name} ({self.get_dependent_parameter_by_name(self.ydata_param_name)['paramspec'].unit})")
+        plt.ylabel(f"{self.ydata_param_name} ({self.dependent_parameters[ydata_param_name]['paramspec'].unit})")
 
         plt.plot(self.xdata, self.model.eval(params=self.fit_result.params, Vg=self.xdata), '-', color='red')
         plt.scatter(self.V_max_deriv, self.model.eval(params=self.fit_result.params, Vg=self.V_max_deriv), color='red')
@@ -125,7 +125,7 @@ class ChargeSensorAnalysis(DataSet):
         Returns:
             The gate voltage corresponding to the point with maximum derivative.
         """
-        self.ydata = self.get_dependent_parameter_by_name(ydata_param_name)['values']
+        self.ydata = self.dependent_parameters[ydata_param_name]['values']
         self.ydata_param_name = ydata_param_name
 
         if filter:
@@ -158,19 +158,19 @@ class ChargeSensorAnalysis(DataSet):
         ax1.set_title("Raw data")
         ax1.plot(self.xdata, self.ydata, '.', color='k', label='Data')
         ax1.set_xlabel("Gate voltage (V)")
-        ax1.set_ylabel(f"{self.ydata_param_name} ({self.get_dependent_parameter_by_name(self.ydata_param_name)['paramspec'].unit})")
+        ax1.set_ylabel(f"{self.ydata_param_name} ({self.dependent_parameters[ydata_param_name]['paramspec'].unit})")
         ax1.axvline(x = self.V_max_deriv, ls="-", color = 'red')
 
         ax2.set_title(f"Filtered data, moving average window size = {window_size}")
         ax2.plot(self.xdata_filtered, self.ydata_filtered, '.', color='k', label='Data')
         ax2.set_xlabel("Gate voltage (V)")
-        ax2.set_ylabel(f"{self.ydata_param_name} ({self.get_dependent_parameter_by_name(self.ydata_param_name)['paramspec'].unit})")
+        ax2.set_ylabel(f"{self.ydata_param_name} ({self.dependent_parameters[ydata_param_name]['paramspec'].unit})")
         ax2.axvline(x = self.V_max_deriv, ls="-", color = 'red')
 
         ax3.set_title("Derivative of filtered data")
         ax3.plot(self.xdata_filtered, self.y_derivative, '.', color='red', label='Derivative')
         ax3.set_xlabel("Gate voltage (V)")
-        ax3.set_ylabel(f"{self.ydata_param_name} derivative ({self.get_dependent_parameter_by_name(self.ydata_param_name)['paramspec'].unit})")
+        ax3.set_ylabel(f"{self.ydata_param_name} derivative ({self.dependent_parameters[ydata_param_name]['paramspec'].unit})")
         ax3.axvline(x = self.V_max_deriv, ls="-", color = 'red')
 
         return self.V_max_deriv

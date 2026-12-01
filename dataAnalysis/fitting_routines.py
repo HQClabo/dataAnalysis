@@ -15,6 +15,22 @@ from copy import deepcopy
 import inspect
 import dataAnalysis.plotting_functions as myplt
 
+def combine_default_and_user_guesses(default_guesses, user_guesses):
+    guesses_combined = {}
+    for key in default_guesses.keys():
+        if key in user_guesses:
+            guesses_combined[key] = user_guesses[key]
+        else:
+            guesses_combined[key] = default_guesses[key]
+    return guesses_combined
+
+def plot_inital_guess(x, y, model: lmfit.Model, params: lmfit.Parameters):
+    fig, ax = plt.subplots()
+    ax.plot(x, y)
+    ax.plot(x, model.eval(params, x=x))
+    ax.set_xlabel("Independent parameter (a.u)")
+    ax.set_ylabel("Initial guess (a.u.)")
+
 class ResonatorFitNotch:
     """
     Class for fitting a resonator reflection to a model with a Lorentzian resonance and a linear background.
@@ -454,3 +470,4 @@ class NestedFit:
                 print('')
         else:
             print('No fit results available. Run the fit method first.')
+

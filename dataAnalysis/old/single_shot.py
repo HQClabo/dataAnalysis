@@ -229,7 +229,6 @@ class TimeTraceMeasurement(DataSet):
         self.max_visibility_vs_int_time = np.zeros_like(self.integration_time_array)
         self.fidelity_vs_int_time = np.zeros_like(self.integration_time_array)
         
-
         for i, integrate_num_bins in enumerate(range(min_integrate_num_bins, max_integrate_num_bins + 1)):
             hist = self.build_histogram_from_time_trace(num_bins_hist=num_bins_hist, integrate_num_bins=integrate_num_bins, integrate_from_bin=integrate_from_bin, clip_quantiles=clip_quantiles)
             hist.compute_visibility()
